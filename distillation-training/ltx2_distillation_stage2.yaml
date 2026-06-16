@@ -1,0 +1,152 @@
+# =============================================================================
+# LTX-2 Three-Stage Progressive Distillation Configuration
+# =============================================================================
+#
+# Stage 2: Multi-step → Few-step (Step Distillation)
+#
+# Teacher: Stage 1 output (causal model, 50 steps)
+# Student: Same causal model but with 8-step sigma schedule
+# Goal: Student matches teacher quality in fewer steps
+#
+# After this stage: model can do causal generation in 8 steps
+# but still needs CFG.
+#
+# Reference: Progressive Distillation, Consistency Distillation, LCM
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Model Configuration
+# -----------------------------------------------------------------------------
+model:
+  model_path: "/nvmedata/workspace2/share_model/ltx-2-model.safetensors"
+  text_encoder_path: "/nvmedata/workspace2/share_model/gemma-text-encoder"
+  training_mode: "lora"
+
+  # Initialize student from Stage 1 output
+  load_checkpoint: "outputs/distillation_stage1_attention/best_checkpoint.safetensors"
+
+# -----------------------------------------------------------------------------
+# Teacher Model Configuration
+# -----------------------------------------------------------------------------
+teacher:
+  # Teacher = Stage 1 converged causal model (same as student init)
+  model_path: "outputs/distillation_stage1_attention/best_checkpoint.safetensors"
+  freeze: true
+
+# -----------------------------------------------------------------------------
+# LoRA Configuration
+# -----------------------------------------------------------------------------
+lora:
+  rank: 64
+  alpha: 64
+  dropout: 0.0
+  target_modules: [ "to_k", "to_q", "to_v", "to_out.0" ]
+
+# -----------------------------------------------------------------------------
+# Training Strategy: Causal Distillation Stage 2
+# -----------------------------------------------------------------------------
+training_strategy:
+  name: "causal_distillation"
+
+  # Stage selection (2 = step distillation)
+  distillation_stage: 2
+
+  # Step distillation parameters
+  num_student_steps: 8       # Student denoises in 8 steps
+  num_teacher_steps: 50      # Teacher denoises in 50 steps
+
+  # Causal mask (same as Stage 1 output - both are causal)
+  causal_mask_type: "frame_causal"
+  chunk_size: -1
+
+  # In-Context V2V settings (unchanged)
+  collaborative_position_encoding: true
+  reference_latents_dir: "reference_latents"
+  first_frame_conditioning_p: 0.1
+
+  # Loss
+  loss_type: "mse"
+  output_loss_weight: 1.0
+
+  # No dropout
+  text_drop_p: 0.0
+  ref_drop_p: 0.0
+
+  teacher_model_path: "outputs/distillation_stage1_attention/best_checkpoint.safetensors"
+
+# -----------------------------------------------------------------------------
+# Optimization Configuration
+# -----------------------------------------------------------------------------
+optimization:
+  learning_rate: 5.0e-6
+  steps: 8000
+  batch_size: 1
+  gradient_accumulation_steps: 4
+  optimizer: "adamw"
+  weight_decay: 0.01
+  warmup_steps: 100
+  scheduler: "cosine_annealing"
+  max_grad_norm: 1.0
+
+# -----------------------------------------------------------------------------
+# Acceleration Configuration
+# -----------------------------------------------------------------------------
+acceleration:
+  gradient_checkpointing: true
+  load_text_encoder_in_8bit: true
+  mixed_precision: "bf16"
+
+# -----------------------------------------------------------------------------
+# Data Configuration
+# -----------------------------------------------------------------------------
+data:
+  preprocessed_data_root: "path/to/preprocessed_data"
+  num_workers: 4
+  pin_memory: true
+
+# -----------------------------------------------------------------------------
+# Validation Configuration
+# -----------------------------------------------------------------------------
+validation:
+  interval: 500
+  prompts:
+    - "Transform this video into anime style"
+    - "Convert to pencil sketch rendering"
+  negative_prompt: "worst quality, low quality, blurry, distorted"
+  num_inference_steps: 8  # Use student's few-step schedule for validation
+  reference_videos:
+    - "path/to/validation_reference_1.mp4"
+    - "path/to/validation_reference_2.mp4"
+  include_reference_in_output: true
+
+# -----------------------------------------------------------------------------
+# Checkpoint Configuration
+# -----------------------------------------------------------------------------
+checkpoints:
+  interval: 500
+  keep_last_n: 5
+  precision: "bfloat16"
+
+# -----------------------------------------------------------------------------
+# Flow Matching Configuration
+# -----------------------------------------------------------------------------
+flow_matching:
+  # For step distillation, use uniform sampling to cover all sigma ranges
+  timestep_sampling_mode: "uniform"
+  timestep_sampling_params: { }
+
+# -----------------------------------------------------------------------------
+# W&B Configuration
+# -----------------------------------------------------------------------------
+wandb:
+  enabled: true
+  project: "ltx2-causal-distillation"
+  entity: null
+  tags: [ "ltx2", "distillation", "stage2", "step", "8-step", "in-context-v2v" ]
+  log_validation_videos: true
+
+# -----------------------------------------------------------------------------
+# General Configuration
+# -----------------------------------------------------------------------------
+seed: 42
+output_dir: "outputs/distillation_stage2_step"

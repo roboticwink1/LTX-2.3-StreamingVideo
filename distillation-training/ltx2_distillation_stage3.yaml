@@ -1,0 +1,160 @@
+# =============================================================================
+# LTX-2 Three-Stage Progressive Distillation Configuration
+# =============================================================================
+#
+# Stage 3: CFG → CFG-free (Guidance Distillation)
+#
+# Teacher: Stage 2 output (causal, 8-step) running WITH CFG
+# Student: Same model but WITHOUT CFG (cfg_scale=1)
+# Goal: Internalize guidance into the model, no need for negative prompt
+#
+# After this stage: Final model - causal + 8-step + CFG-free
+# Can do streaming video generation/editing with single forward pass per step.
+#
+# Reference: Guided Distillation (Meng et al.), LTX-2 distilled.py
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Model Configuration
+# -----------------------------------------------------------------------------
+model:
+  model_path: "/nvmedata/workspace2/share_model/ltx-2-model.safetensors"
+  text_encoder_path: "/nvmedata/workspace2/share_model/gemma-text-encoder"
+  training_mode: "lora"
+
+  # Initialize student from Stage 2 output
+  load_checkpoint: "outputs/distillation_stage2_step/best_checkpoint.safetensors"
+
+# -----------------------------------------------------------------------------
+# Teacher Model Configuration
+# -----------------------------------------------------------------------------
+teacher:
+  # Teacher = Stage 2 converged model (same architecture, uses CFG at inference)
+  model_path: "outputs/distillation_stage2_step/best_checkpoint.safetensors"
+  freeze: true
+
+  # CFG configuration for teacher
+  cfg_scale: 3.0
+  # Empty prompt embeddings will be auto-computed from text encoder
+
+# -----------------------------------------------------------------------------
+# LoRA Configuration
+# -----------------------------------------------------------------------------
+lora:
+  rank: 64
+  alpha: 64
+  dropout: 0.0
+  target_modules: [ "to_k", "to_q", "to_v", "to_out.0" ]
+
+# -----------------------------------------------------------------------------
+# Training Strategy: Causal Distillation Stage 3
+# -----------------------------------------------------------------------------
+training_strategy:
+  name: "causal_distillation"
+
+  # Stage selection (3 = CFG-free distillation)
+  distillation_stage: 3
+
+  # CFG configuration
+  teacher_cfg_scale: 3.0  # Teacher uses this CFG scale
+
+  # Causal mask (same as previous stages)
+  causal_mask_type: "frame_causal"
+  chunk_size: -1
+
+  # In-Context V2V settings (unchanged)
+  collaborative_position_encoding: true
+  reference_latents_dir: "reference_latents"
+  first_frame_conditioning_p: 0.1
+
+  # Loss
+  loss_type: "mse"
+  output_loss_weight: 1.0
+
+  # Stage 3: small text_drop to improve robustness (optional)
+  text_drop_p: 0.05
+  ref_drop_p: 0.0
+
+  # Step distillation params (inherited from stage 2)
+  num_student_steps: 8
+
+  teacher_model_path: "outputs/distillation_stage2_step/best_checkpoint.safetensors"
+
+# -----------------------------------------------------------------------------
+# Optimization Configuration
+# -----------------------------------------------------------------------------
+optimization:
+  learning_rate: 2.0e-6
+  steps: 5000
+  batch_size: 1
+  gradient_accumulation_steps: 4
+  optimizer: "adamw"
+  weight_decay: 0.01
+  warmup_steps: 100
+  scheduler: "cosine_annealing"
+  max_grad_norm: 1.0
+
+# -----------------------------------------------------------------------------
+# Acceleration Configuration
+# -----------------------------------------------------------------------------
+acceleration:
+  gradient_checkpointing: true
+  load_text_encoder_in_8bit: true
+  mixed_precision: "bf16"
+
+# -----------------------------------------------------------------------------
+# Data Configuration
+# -----------------------------------------------------------------------------
+data:
+  preprocessed_data_root: "path/to/preprocessed_data"
+  num_workers: 4
+  pin_memory: true
+
+# -----------------------------------------------------------------------------
+# Validation Configuration
+# -----------------------------------------------------------------------------
+validation:
+  interval: 500
+  prompts:
+    - "Transform this video into anime style"
+    - "Convert to pencil sketch rendering"
+  # No negative prompt needed for CFG-free validation!
+  negative_prompt: ""
+  num_inference_steps: 8
+  # CFG-free: cfg_scale=1.0 at inference
+  cfg_scale: 1.0
+  reference_videos:
+    - "path/to/validation_reference_1.mp4"
+    - "path/to/validation_reference_2.mp4"
+  include_reference_in_output: true
+
+# -----------------------------------------------------------------------------
+# Checkpoint Configuration
+# -----------------------------------------------------------------------------
+checkpoints:
+  interval: 500
+  keep_last_n: 5
+  precision: "bfloat16"
+
+# -----------------------------------------------------------------------------
+# Flow Matching Configuration
+# -----------------------------------------------------------------------------
+flow_matching:
+  timestep_sampling_mode: "uniform"
+  timestep_sampling_params: { }
+
+# -----------------------------------------------------------------------------
+# W&B Configuration
+# -----------------------------------------------------------------------------
+wandb:
+  enabled: true
+  project: "ltx2-causal-distillation"
+  entity: null
+  tags: [ "ltx2", "distillation", "stage3", "cfg-free", "in-context-v2v" ]
+  log_validation_videos: true
+
+# -----------------------------------------------------------------------------
+# General Configuration
+# -----------------------------------------------------------------------------
+seed: 42
+output_dir: "outputs/distillation_stage3_cfgfree"

@@ -1,0 +1,160 @@
+# =============================================================================
+# LTX-2 Three-Stage Progressive Distillation Configuration
+# =============================================================================
+#
+# Stage 1: Bidirectional → Causal AR (Attention Distillation)
+#
+# Teacher: Trained bidirectional In-Context V2V model (full attention)
+# Student: Same model with causal attention mask
+# Goal: Student learns to predict without seeing future frames
+#
+# After this stage: model can do causal (autoregressive) generation
+# but still needs 50 steps and CFG.
+#
+# Reference: Causal-Forcing (arXiv:2504.xxxxx), StreamingT2V
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Model Configuration
+# -----------------------------------------------------------------------------
+model:
+  # Path to the LTX-2.3 base model (shared architecture for teacher & student)
+  model_path: "/nvmedata/workspace2/share_model/ltx-2-model.safetensors"
+
+  # Path to the Gemma text encoder
+  text_encoder_path: "/nvmedata/workspace2/share_model/gemma-text-encoder"
+
+  # Training mode: student model training
+  training_mode: "lora"
+
+  # Student initial weights: same as teacher (start from bidirectional model)
+  load_checkpoint: null
+
+# -----------------------------------------------------------------------------
+# Teacher Model Configuration
+# -----------------------------------------------------------------------------
+teacher:
+  # Path to the trained bidirectional In-Context V2V teacher model
+  # This is the model you trained with ltx2_in_context_v2v.yaml
+  model_path: "path/to/trained_in_context_v2v_checkpoint.safetensors"
+
+  # Teacher is always frozen during distillation
+  freeze: true
+
+# -----------------------------------------------------------------------------
+# LoRA Configuration (for student model)
+# -----------------------------------------------------------------------------
+lora:
+  rank: 64
+  alpha: 64
+  dropout: 0.0
+  target_modules: [ "to_k", "to_q", "to_v", "to_out.0" ]
+
+# -----------------------------------------------------------------------------
+# Training Strategy: Causal Distillation Stage 1
+# -----------------------------------------------------------------------------
+training_strategy:
+  name: "causal_distillation"
+
+  # Stage selection (1 = attention distillation)
+  distillation_stage: 1
+
+  # Causal mask configuration
+  # "frame_causal": each frame can see all previous frames (recommended for video)
+  # "chunk_causal": chunk-level causal with configurable chunk_size
+  # "full_causal": strict token-level causal (most restrictive)
+  causal_mask_type: "frame_causal"
+  chunk_size: -1  # Not used for frame_causal
+
+  # In-Context V2V settings (same as teacher training)
+  collaborative_position_encoding: true
+  reference_latents_dir: "reference_latents"
+  first_frame_conditioning_p: 0.1
+
+  # Loss: MSE between teacher (bidirectional) and student (causal) outputs
+  loss_type: "mse"
+  output_loss_weight: 1.0
+
+  # No dropout during Stage 1 (same conditions as teacher)
+  text_drop_p: 0.0
+  ref_drop_p: 0.0
+
+  # Teacher path (duplicated here for strategy access)
+  teacher_model_path: "path/to/trained_in_context_v2v_checkpoint.safetensors"
+
+# -----------------------------------------------------------------------------
+# Optimization Configuration
+# -----------------------------------------------------------------------------
+optimization:
+  learning_rate: 1.0e-5
+  steps: 10000
+  batch_size: 1
+  gradient_accumulation_steps: 4
+  optimizer: "adamw"
+  weight_decay: 0.01
+  warmup_steps: 200
+  scheduler: "cosine_annealing"
+  max_grad_norm: 1.0
+
+# -----------------------------------------------------------------------------
+# Acceleration Configuration
+# -----------------------------------------------------------------------------
+acceleration:
+  gradient_checkpointing: true
+  load_text_encoder_in_8bit: true
+  mixed_precision: "bf16"
+
+# -----------------------------------------------------------------------------
+# Data Configuration
+# -----------------------------------------------------------------------------
+data:
+  # Same preprocessed data as teacher training
+  preprocessed_data_root: "path/to/preprocessed_data"
+  num_workers: 4
+  pin_memory: true
+
+# -----------------------------------------------------------------------------
+# Validation Configuration
+# -----------------------------------------------------------------------------
+validation:
+  interval: 500
+  prompts:
+    - "Transform this video into anime style"
+    - "Convert to pencil sketch rendering"
+  negative_prompt: "worst quality, low quality, blurry, distorted"
+  num_inference_steps: 50  # Full steps for Stage 1 validation
+  reference_videos:
+    - "path/to/validation_reference_1.mp4"
+    - "path/to/validation_reference_2.mp4"
+  include_reference_in_output: true
+
+# -----------------------------------------------------------------------------
+# Checkpoint Configuration
+# -----------------------------------------------------------------------------
+checkpoints:
+  interval: 500
+  keep_last_n: 5
+  precision: "bfloat16"
+
+# -----------------------------------------------------------------------------
+# Flow Matching Configuration
+# -----------------------------------------------------------------------------
+flow_matching:
+  timestep_sampling_mode: "shifted_logit_normal"
+  timestep_sampling_params: { }
+
+# -----------------------------------------------------------------------------
+# W&B Configuration
+# -----------------------------------------------------------------------------
+wandb:
+  enabled: true
+  project: "ltx2-causal-distillation"
+  entity: null
+  tags: [ "ltx2", "distillation", "stage1", "attention", "causal", "in-context-v2v" ]
+  log_validation_videos: true
+
+# -----------------------------------------------------------------------------
+# General Configuration
+# -----------------------------------------------------------------------------
+seed: 42
+output_dir: "outputs/distillation_stage1_attention"
